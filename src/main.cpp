@@ -14,7 +14,7 @@ void setup() {
   // Initialize I2C on pins 21 and 22
   // 0x76 is the most common I2C address for BME280
 
-  if (!bme.begin(0x77))
+  if (!bme.begin(0x76))
   {
     Serial.println("Could not find BME280 sensor! Check wiring!");
     while (1);
