@@ -44,5 +44,5 @@ void loop() {
   serializeJson(doc, Serial);
   Serial.println(); // New line
 
-  delay(2000);
+  delay(1*1000*60);
 }
