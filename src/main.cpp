@@ -3,14 +3,89 @@
 #include <Adafruit_Sensor.h>
 #include <Adafruit_BME280.h>
 #include <ArduinoJson.h>
+#include <WiFiManager.h>
+#include <WiFiClientSecure.h>
+#include <LittleFS.h>
+#include <FS.h>
+#include <PubSubClient.h>
 
+WiFiClientSecure net;
+PubSubClient client(net);
 Adafruit_BME280 bme;
+
+WiFiManagerParameter custom_mqtt_server("server", "MQTT Host", "", 60);
+WiFiManagerParameter custom_mqtt_user("user", "MQTT User", "", 20);
+WiFiManagerParameter custom_mqtt_pass("pass", "MQTT Pass", "", 20);
+
+char mqtt_server[60];
+char mqtt_user[20];
+char mqtt_pass[20];
+
+void connectMQTT() {
+  client.setServer(mqtt_server, 8883);
+  net.setInsecure();
+
+  while (!client.connected())
+  {
+    Serial.print("Connecting to HiveMQ...");
+    String clientId = "ESP32-grow" + String(random(0xffff), HEX);
+
+    if (client.connect(clientId.c_str(), mqtt_user, mqtt_pass))
+    {
+      Serial.println("Cnnected!");
+    }
+    else 
+    {
+      Serial.print("failed, rc=");
+      Serial.print(client.state());
+      Serial.println(" retrying in 5 seconds");
+      delay(5000);
+    }
+  }
+}
 
 void setup() {
   Serial.begin(115200);
-  delay(1000);
-  Serial.println("\n--- Starting Hardware Test ---");
+  Serial.println("\n--- Starting Mount FS and Load Config ---");
+  
+  // 1.Mount FS and config
+  if (!LittleFS.begin(true))
+  {
+    Serial.println("LittleFS mount failed. even auto-format");
+    return;
+  }
+  Serial.println("LittleFS successfully mounted!");
+  if (LittleFS.begin())
+  {
+    File configFile = LittleFS.open("/config.json", "r");
+    if (configFile)
+    {
+      JsonDocument json;
+      deserializeJson(json, configFile);
+      strcpy(mqtt_server, json["mqtt_server"]);
+      strcpy(mqtt_user, json["mqtt_user"]);
+      strcpy(mqtt_pass, json["mqtt_pass"]);
+      configFile.close();
+    }
+  }
 
+  // 2. Wi-Fi configuration portal
+  // If it can't find any saved Wi-Fi, it creates an AP 'ESP32_Grow_Portal'
+  WiFiManager wm;
+  wm.resetSettings();
+
+  wm.addParameter(&custom_mqtt_server);
+  wm.addParameter(&custom_mqtt_user);
+  wm.addParameter(&custom_mqtt_pass);
+
+  if (!wm.autoConnect("ESP32_Grow_Portal"))
+  {
+    Serial.println("Failed to connect and hit timeout");
+    ESP.restart();
+  }
+  Serial.println("Wi-Fi Connected! IP Address: " + WiFi.localIP().toString());
+
+  // 3. Start sensor
   // Initialize I2C on pins 21 and 22
   // 0x76 is the most common I2C address for BME280
 
@@ -20,18 +95,37 @@ void setup() {
     while (1);
   }
   Serial.println("BME280 Detected");
+
+  // 4. Initial MQTT Connect
+  connectMQTT();
 }
 
 void loop() {
-  JsonDocument doc;
-  doc["device"] = "esp32-room-01";
-  doc["temp"] = bme.readTemperature();
-  doc["hum"] = bme.readHumidity();
-  doc["uptime"] = millis() / 1000; // seconds since boot
+  // 5. Keep MQTT connection alive
+  if (!client.connected()) { connectMQTT(); }
+  client.loop();
 
-  // Print the JSON to Serial Monitor
-  serializeJson(doc, Serial);
-  Serial.println(); // New line
+  static unsigned long lastMsg = 0;
+  if (millis() - lastMsg > 1000) // send every 10 s
+  {
+    lastMsg = millis();
+    JsonDocument doc;
+    doc["device"] = "esp32-room-01";
+    doc["temp"] = bme.readTemperature();
+    doc["hum"] = bme.readHumidity();
+    doc["uptime"] = millis() / 1000; // seconds since boot
+  
+    // Print the JSON to Serial Monitor
+    char buffer[256];
+    serializeJson(doc, Serial);
 
-  delay(2000);
+    if (client.publish("grow-op/telemetry", buffer))
+    {
+      Serial.println("Data Published: " + String(buffer));
+    }
+    else
+    {
+      Serial.println("Publish failed");
+    }
+  }
 }
